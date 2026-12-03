@@ -1,0 +1,200 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hostname Character Checker</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<style>
+body{font-family:Arial,sans-serif;background:#f4f6fa;margin:0;padding:25px;color:#222}
+.container{max-width:1100px;margin:auto;background:white;padding:25px;border-radius:12px}
+h1{margin-top:0;color:#183153}
+p{color:#555}
+.upload{border:2px dashed #8ba5c5;padding:30px;text-align:center;border-radius:10px;background:#f8fbff}
+input,button{padding:11px;margin:8px 0;border:1px solid #ccc;border-radius:6px}
+button{background:#1769aa;color:white;cursor:pointer;border:0}
+button:hover{background:#105184}
+.stats{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0}
+.stat{background:#eef4fb;padding:15px 20px;border-radius:8px;flex:1;min-width:130px}
+.stat strong{display:block;font-size:25px;margin-top:6px}
+table{width:100%;border-collapse:collapse;margin-top:15px}
+th,td{padding:11px;border-bottom:1px solid #ddd;text-align:left;overflow-wrap:anywhere}
+th{background:#edf2f8}
+.valid{color:green;font-weight:bold}
+.invalid{color:#d12b2b;font-weight:bold}
+#message{margin:15px 0;font-weight:bold}
+.table-wrap{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Hostname Character Checker</h1>
+<p>Upload an Excel workbook to check hostname character lengths across all worksheets.</p>
+
+<div class="upload">
+<strong>Select your Excel file</strong><br>
+<input type="file" id="file" accept=".xlsx,.xlsm">
+<p>Supported formats: XLSX and XLSM</p>
+</div>
+
+<div id="message"></div>
+
+<div class="stats">
+<div class="stat">Hostnames Checked<strong id="total">0</strong></div>
+<div class="stat">Valid (18 Characters)<strong id="valid">0</strong></div>
+<div class="stat">Invalid<strong id="invalid">0</strong></div>
+</div>
+
+<input id="search" type="text" placeholder="Search hostname..." style="width:95%">
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Worksheet</th>
+<th>Column</th>
+<th>Hostname</th>
+<th>Character Count</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody id="results">
+<tr><td colspan="5">Upload an Excel file to begin.</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<script>
+let allResults = [];
+
+const knownHeaders = new Set([
+  "hostname", "host", "hostnameid", "nodehostname",
+  "routerhostname", "devicea", "deviceb"
+]);
+
+function normalize(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+document.getElementById("file").addEventListener("change", async function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  document.getElementById("message").textContent = "Scanning workbook...";
+  allResults = [];
+
+  try {
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, {type:"array"});
+
+    workbook.SheetNames.forEach(sheetName => {
+      const sheet = workbook.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, {
+        header:1,
+        defval:null,
+        raw:true
+      });
+
+      let headerIndex = -1;
+      let hostnameColumns = [];
+
+      for (let r = 0; r < Math.min(rows.length, 50); r++) {
+        const found = [];
+
+        (rows[r] || []).forEach((cell, c) => {
+          if (knownHeaders.has(normalize(cell))) {
+            found.push({index:c, name:String(cell)});
+          }
+        });
+
+        if (found.length) {
+          headerIndex = r;
+          hostnameColumns = found;
+          break;
+        }
+      }
+
+      if (headerIndex === -1) return;
+
+      for (let r = headerIndex + 1; r < rows.length; r++) {
+        hostnameColumns.forEach(col => {
+          const value = rows[r]?.[col.index];
+
+          if (value === null || value === undefined || value === "") return;
+
+          const hostname = String(value);
+          if (!hostname.trim()) return;
+
+          const count = [...hostname].length;
+
+          allResults.push({
+            sheet:sheetName,
+            column:col.name,
+            hostname:hostname,
+            count:count,
+            status:count === 18 ? "VALID" : "INVALID"
+          });
+        });
+      }
+    });
+
+    renderResults();
+    document.getElementById("message").textContent =
+      allResults.length
+      ? "Completed! Workbook scanned successfully."
+      : "No recognized hostname columns found. Check the column headers.";
+  } catch(err) {
+    document.getElementById("message").textContent =
+      "Error reading file: " + err.message;
+  }
+});
+
+function renderResults() {
+  const valid = allResults.filter(x => x.count === 18).length;
+  const invalid = allResults.length - valid;
+
+  document.getElementById("total").textContent = allResults.length;
+  document.getElementById("valid").textContent = valid;
+  document.getElementById("invalid").textContent = invalid;
+
+  const query = document.getElementById("search").value.toLowerCase();
+
+  const filtered = allResults.filter(x =>
+    x.hostname.toLowerCase().includes(query)
+  );
+
+  const tbody = document.getElementById("results");
+
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="5">No matching hostnames found.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(x => `
+    <tr>
+      <td>${escapeHTML(x.sheet)}</td>
+      <td>${escapeHTML(x.column)}</td>
+      <td>${escapeHTML(x.hostname)}</td>
+      <td>${x.count}</td>
+      <td class="${x.status === "VALID" ? "valid" : "invalid"}">${x.status}</td>
+    </tr>
+  `).join("");
+}
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({
+    "&":"&amp;",
+    "<":"&lt;",
+    ">":"&gt;",
+    '"':"&quot;",
+    "'":"&#39;"
+  })[ch]);
+}
+
+document.getElementById("search").addEventListener("input", renderResults);
+</script>
+</body>
+</html>
